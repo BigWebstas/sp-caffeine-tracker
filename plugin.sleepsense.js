@@ -6,10 +6,27 @@
   // Lives here rather than in the view so it keeps listening while the view is closed.
   // The broker is the 'sleepsense' synced part ({url}, as ws://user:password@host:port), edited in the view's Settings.
   const TOPIC = 'sleepsense/last_night';
+  // ---- Home Assistant: caffeine stats are published over the same connection using MQTT discovery ----
+  const NODE = 'caffeine_tracker';
+  const BASE = 'homeassistant'; // HA's default discovery prefix
+  const STATE_TOPIC = `${NODE}/state`;
+  const AVAIL_TOPIC = `${NODE}/availability`;
+  const DEVICE = { identifiers: [NODE], name: 'Caffeine Tracker', manufacturer: 'Super Productivity plugin', model: 'Caffeine Tracker' };
+  // [component, object id, config]; every value comes from the JSON on STATE_TOPIC
+  const ENTITIES = [
+    ['sensor', 'level', { name: 'Caffeine level', unit_of_measurement: 'mg', state_class: 'measurement', icon: 'mdi:coffee' }],
+    ['sensor', 'today_mg', { name: 'Caffeine today', unit_of_measurement: 'mg', state_class: 'measurement', icon: 'mdi:coffee-outline' }],
+    ['sensor', 'today_drinks', { name: 'Drinks today', state_class: 'measurement', icon: 'mdi:cup' }],
+    ['sensor', 'last_drink', { name: 'Last drink', device_class: 'timestamp' }],
+    ['sensor', 'minutes_to_threshold', { name: 'Time until sleep-ready', device_class: 'duration', unit_of_measurement: 'min', icon: 'mdi:sleep' }],
+    ['binary_sensor', 'above_threshold', { name: 'Caffeine above sleep threshold', icon: 'mdi:alert-circle-outline' }],
+  ];
+  let connected = false;
   let cfgJson = null;
   let socket = null;
   let retry = null;
   let ping = null;
+  let statePing = null;
 
   const dayKey = (ms) => {
     const d = new Date(ms);
@@ -57,9 +74,82 @@
     return new Uint8Array([first, ...len, ...body]);
   };
 
+  const publish = (ws, topic, text, retain) => ws.send(packet(0x30 | (retain ? 1 : 0), [...str(topic), ...new TextEncoder().encode(text)]));
+
+  function publishDiscovery(ws) {
+    for (const [component, id, cfg] of ENTITIES) {
+      const config = {
+        ...cfg,
+        unique_id: `${NODE}_${id}`,
+        object_id: `${NODE}_${id}`,
+        state_topic: STATE_TOPIC,
+        value_template: `{{ value_json.${id} }}`,
+        availability_topic: AVAIL_TOPIC,
+        device: DEVICE,
+      };
+      if (component === 'binary_sensor') Object.assign(config, { payload_on: 'ON', payload_off: 'OFF' });
+      publish(ws, `${BASE}/${component}/${NODE}/${id}/config`, JSON.stringify(config), true);
+    }
+  }
+
+  // Same model as the view's entryLevelAt: exponential decay, with a linear ramp while a drink is being sipped
+  function entryLevelAt(e, ts, H) {
+    const D = (e.drinkTimeMin || 0) * 60000;
+    const t0 = D > 0 ? (e.rampStart ?? e.time) : e.time;
+    if (ts < t0) return 0;
+    if (D <= 0) return e.mg * Math.pow(2, (t0 - ts) / H);
+    const u = Math.min(ts, t0 + D);
+    const k = Math.LN2 / H;
+    return (e.mg / D / k) * (Math.pow(2, (u - ts) / H) - Math.pow(2, (t0 - ts) / H));
+  }
+
+  async function publishState() {
+    if (!connected || !socket) return;
+    let state = {};
+    try {
+      state = JSON.parse((await p.loadSyncedData()) || '{}');
+      for (const part of ['entries', 'settings']) {
+        const raw = await p.loadSyncedData(part);
+        if (raw) state = { ...state, ...JSON.parse(raw) };
+      }
+    } catch (e) {
+      return console.error('[Caffeine Tracker] could not read data for Home Assistant', e);
+    }
+    const entries = state.entries || [];
+    const H = (state.halfLifeHours || 5) * 3600000;
+    const threshold = state.threshold ?? 50;
+    const levelAt = (ts) => entries.reduce((sum, e) => sum + entryLevelAt(e, ts, H), 0);
+    const now = Date.now();
+    const level = levelAt(now);
+    const midnight = new Date(now).setHours(0, 0, 0, 0);
+    const today = entries.filter((e) => e.time >= midnight && e.time <= now);
+    const last = entries.reduce((m, e) => (e.time <= now && e.time > m ? e.time : m), 0);
+    let minutes = 0;
+    if (level > threshold) {
+      minutes = null; // beyond the 48 h search
+      for (let m = 5; m <= 2880; m += 5) {
+        if (levelAt(now + m * 60000) <= threshold) {
+          minutes = m;
+          break;
+        }
+      }
+    }
+    const payload = {
+      level: Math.round(level * 10) / 10,
+      today_mg: Math.round(today.reduce((sum, e) => sum + e.mg, 0)),
+      today_drinks: today.length,
+      last_drink: last ? new Date(last).toISOString() : null,
+      minutes_to_threshold: minutes,
+      above_threshold: level > threshold ? 'ON' : 'OFF',
+    };
+    if (socket && connected) publish(socket, STATE_TOPIC, JSON.stringify(payload), true);
+  }
+
   function disconnect() {
+    connected = false;
     clearTimeout(retry);
     clearInterval(ping);
+    clearInterval(statePing);
     if (socket) {
       socket.onclose = null;
       socket.close();
@@ -96,8 +186,9 @@
     socket = ws;
     let buf = [];
     ws.onopen = () => {
-      const flags = 0x02 | (user ? 0x80 | (pass ? 0x40 : 0) : 0);
-      const body = [...str('MQTT'), 4, flags, 0, 60, ...str(`caffeine-${Math.random().toString(36).slice(2, 10)}`)];
+      // clean session + retained last will, so Home Assistant marks the entities unavailable if we drop
+      const flags = 0x02 | 0x04 | 0x20 | (user ? 0x80 | (pass ? 0x40 : 0) : 0);
+      const body = [...str('MQTT'), 4, flags, 0, 60, ...str(`caffeine-${Math.random().toString(36).slice(2, 10)}`), ...str(AVAIL_TOPIC), ...str('offline')];
       if (user) body.push(...str(user));
       if (user && pass) body.push(...str(pass));
       ws.send(packet(0x10, body));
@@ -130,6 +221,11 @@
           report(true, 'Connected');
           ws.send(packet(0x82, [0, 1, ...str(TOPIC), 0]));
           ping = setInterval(() => ws.send(new Uint8Array([0xc0, 0])), 30000);
+          connected = true;
+          publishDiscovery(ws);
+          publish(ws, AVAIL_TOPIC, 'online', true);
+          publishState();
+          statePing = setInterval(publishState, 60000); // the level decays all the time
         } else if (type === 3) {
           const payload = body.slice(2 + ((body[0] << 8) | body[1]) + (qos ? 2 : 0));
           try {
@@ -143,6 +239,8 @@
       }
     };
     ws.onclose = () => {
+      connected = false;
+      clearInterval(statePing);
       report(false, 'Could not reach the broker (check the address, port and ws:// or wss://)');
       clearInterval(ping);
       retry = setTimeout(() => connect(cfg, false), 15000);
@@ -150,6 +248,7 @@
   }
 
   async function applySettings() {
+    publishState();
     const json = (await p.loadSyncedData('sleepsense')) || '{}';
     if (json === cfgJson) return;
     const test = cfgJson !== null; // not the first read at startup

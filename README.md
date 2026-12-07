@@ -126,6 +126,12 @@ per-file limit on the uncompressed `index.html`: `python3 build_dist.py`
   closed, and logs the minutes asleep and stars into the Sleep log; a changed rating updates that night
   instead of adding it again. The broker needs a WebSocket listener, and the URL syncs with your other
   plugin data.
+- Home Assistant: over the same connection it publishes your caffeine stats using MQTT discovery (prefix
+  `homeassistant`), so a "Caffeine Tracker" device appears in Home Assistant's MQTT integration with no YAML:
+  caffeine level (mg), caffeine today (mg), drinks today, last drink, time until sleep-ready (min), and a
+  "caffeine above sleep threshold" binary sensor. State is retained on `caffeine_tracker/state` and refreshed
+  every minute (the level decays) and whenever your data changes; `caffeine_tracker/availability` goes
+  `offline` if the plugin disconnects.
 
 The variant's extra code is the `@sleepsense-begin`/`@sleepsense-end` blocks in `index.html` and
 `plugin.sleepsense.js`; the standard build leaves them out. Install only one of the two, as both read and
