@@ -1,0 +1,36 @@
+{
+  "name": "caffeine-quick-drinks",
+  "author": "BW",
+  "version": "1.0.0",
+  "keywords": ["pebble-app"],
+  "private": true,
+  "dependencies": {},
+  "pebble": {
+    "displayName": "Caffeine",
+    "uuid": "0b2c85f5-43fa-4e25-908f-4a4232fc87ec",
+    "sdkVersion": "3",
+    "enableMultiJS": true,
+    "targetPlatforms": ["aplite", "basalt", "chalk", "diorite", "emery"],
+    "watchapp": { "watchface": false },
+    "capabilities": ["configurable"],
+    "messageKeys": [
+      "MSG_TYPE",
+      "DRINK_INDEX",
+      "DRINK_TOTAL",
+      "DRINK_ID",
+      "DRINK_NAME",
+      "DRINK_MG",
+      "AGO_MIN",
+      "LEVEL_MG",
+      "TODAY_MG",
+      "TODAY_COUNT",
+      "STATUS_CODE",
+      "STATUS_MSG"
+    ],
+    "resources": {
+      "media": [
+        { "type": "png", "name": "IMAGE_MENU_ICON", "file": "images/menu_icon.png", "menuIcon": true }
+      ]
+    }
+  }
+}

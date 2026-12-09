@@ -1040,14 +1040,14 @@
           <button class="btn-primary" id="priorSleepAddBtn">Add</button>
         </div>
 
-        <!-- @sleepsense-begin -->
-        <div class="section-title">SleepSense MQTT</div>
+        <!-- @mqtt-begin -->
+        <div class="section-title">MQTT</div>
         <div class="card sleep-form">
           <input type="text" id="mq" style="flex: 1; min-width: 0" placeholder="ws://user:pass@host:9001" aria-label="MQTT URL" />
           <button class="btn-primary" id="mqs">Save</button>
         </div>
         <div id="mqm" style="font-size: 12px; padding: 4px 8px"></div>
-        <!-- @sleepsense-end -->
+        <!-- @mqtt-end -->
 
         <div class="section-title">Backup</div>
         <div class="card backup-card">
@@ -1075,7 +1075,7 @@
   <script>
     const p = PluginAPI;
 
-    const CURRENT_VERSION = '1.57.0';
+    const CURRENT_VERSION = '1.58.0';
     const REPO = 'BigWebstas/sp-caffeine-tracker';
 
     function isNewerVersion(a, b) {
@@ -3452,22 +3452,22 @@
 
     p.onReady(async () => {
       renderQuickAdd();
-      // @sleepsense-begin
+      // @mqtt-begin
       const mq = document.getElementById('mq');
-      p.loadSyncedData('sleepsense').then((j) => (mq.value = (j && JSON.parse(j).url) || ''));
+      p.loadSyncedData('mqtt').then((j) => (mq.value = (j && JSON.parse(j).url) || ''));
       document.getElementById('mqs').onclick = async () => {
         const t = Date.now();
         const note = document.getElementById('mqm');
         note.textContent = 'Testing…';
-        await p.persistDataSynced(JSON.stringify({ url: mq.value.trim(), t }), 'sleepsense');
+        await p.persistDataSynced(JSON.stringify({ url: mq.value.trim(), t }), 'mqtt');
         for (let i = 0; i < 20; i++) {
           await new Promise((r) => setTimeout(r, 500));
-          const s = JSON.parse((await p.loadSyncedData('sleepsense-status')) || '{}');
+          const s = JSON.parse((await p.loadSyncedData('mqtt-status')) || '{}');
           if (s.t === t) return (note.textContent = s.msg);
         }
-        note.textContent = '❌ No answer from the plugin';
+        note.textContent = '❌ Plugin not answering';
       };
-      // @sleepsense-end
+      // @mqtt-end
       await load();
       revealChart();
       updateClock();

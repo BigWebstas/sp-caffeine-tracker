@@ -114,25 +114,47 @@ per-file limit on the uncompressed `index.html`: `python3 build_dist.py`
   tasks, estimate accuracy, hour-of-day, tag breakdown) uses real timestamps
   and isn't affected by this limitation.
 
-## SleepSense variant
+## MQTT variant
 
 `python3 build_dist.py` builds two plugins that can be installed side by side:
 
 - `dist/caffeine-tracker-v<version>.zip`: the standard plugin.
-- `dist/caffeine-tracker-sleepsense-v<version>.zip`: "Caffeine Tracker + SleepSense", a separate plugin
-  (its own id) that also logs each rated night from the SleepSense Android app. Settings has a broker
+- `dist/caffeine-tracker-mqtt-v<version>.zip`: "Caffeine Tracker + MQTT", a separate plugin
+  (its own id; it was "Caffeine Tracker + SleepSense" before 1.58.0, so install it fresh and remove the old
+  one; the broker setting carries over) that connects to an MQTT broker. Settings has a broker
   WebSocket URL with the login in it (e.g. `ws://user:password@homeassistant.local:9001`; percent-encode
-  special characters). It listens to the retained `sleepsense/last_night` topic, even while the view is
-  closed, and logs the minutes asleep and stars into the Sleep log; a changed rating updates that night
-  instead of adding it again. The broker needs a WebSocket listener, and the URL syncs with your other
-  plugin data.
-- Home Assistant: over the same connection it publishes your caffeine stats using MQTT discovery (prefix
-  `homeassistant`), so a "Caffeine Tracker" device appears in Home Assistant's MQTT integration with no YAML:
-  caffeine level (mg), caffeine today (mg), drinks today, last drink, time until sleep-ready (min), and a
-  "caffeine above sleep threshold" binary sensor. State is retained on `caffeine_tracker/state` and refreshed
-  every minute (the level decays) and whenever your data changes; `caffeine_tracker/availability` goes
-  `offline` if the plugin disconnects.
+  special characters). The broker needs a WebSocket listener, and the URL syncs with your other plugin data.
+  It stays connected even while the view is closed and does three things:
+  - **SleepSense:** listens to the retained `sleepsense/last_night` topic and logs the minutes asleep and
+    stars into the Sleep log; a changed rating updates that night instead of adding it again.
+  - **Home Assistant:** publishes your caffeine stats using MQTT discovery (prefix `homeassistant`), so a
+    "Caffeine Tracker" device appears in Home Assistant's MQTT integration with no YAML: caffeine level (mg),
+    caffeine today (mg), drinks today, last drink, time until sleep-ready (min), a "caffeine above sleep
+    threshold" binary sensor and a "Drink list" sensor. State is retained on `caffeine_tracker/state` and
+    refreshed every minute (the level decays) and whenever your data changes;
+    `caffeine_tracker/availability` goes `offline` if the plugin disconnects.
+  - **Logging drinks:** listens to `caffeine_tracker/log` for `{"drink": "<id or name>", "ago": <minutes, optional>, "id": "<dedupe key, optional>"}`
+    and adds that drink to the caffeine log, e.g. from the Pebble app below or an automation:
+    `mqtt.publish` with topic `caffeine_tracker/log` and payload `{"drink": "espresso"}`.
 
-The variant's extra code is the `@sleepsense-begin`/`@sleepsense-end` blocks in `index.html` and
-`plugin.sleepsense.js`; the standard build leaves them out. Install only one of the two, as both read and
-write the same sleep log if they share data.
+The variant's extra code is the `@mqtt-begin`/`@mqtt-end` blocks in `index.html` and `plugin.mqtt.js`; the
+standard build leaves them out. Install only one of the two, as both read and write the same logs if they
+share data.
+
+## Pebble watch app
+
+`pebble/` is a Pebble watchapp, "Caffeine", for logging drinks from your wrist. It needs the MQTT variant
+above running (with the Home Assistant MQTT integration on the same broker).
+
+- Select a drink to log it now (its row sweeps green and a toast confirms); long-press a drink to log it 15
+  minutes to 3 hours ago. Up and Down move the highlight with an animated scroll.
+- The header shows your current level (with a colour-coded bar) and today's total. The watch asks the broker for
+  the list again every minute while the app is open.
+- On Pebble Time 2 the touchscreen works too: tap a drink to log it, drag to scroll, hold a drink to pick when,
+  swipe right to go back (or to exit from the drinks list), and tap the header to refresh. Colour watches get a coffee-brown theme.
+- PebbleKit JS can't speak MQTT, so the phone talks to Home Assistant's REST API: it reads the drink list from
+  the "Drink list" sensor and logs through the `mqtt.publish` service to `caffeine_tracker/log`. In the
+  watchapp's settings enter your Home Assistant URL and a long-lived access token (Home Assistant profile >
+  Security). A log that can't be sent is kept and retried the next time the app opens.
+- Build with the Pebble SDK: `cd pebble && pebble build`, then `pebble install --phone <ip>` or open
+  `pebble/build/pebble.pbw` on the phone. The menu icon is the plugin's coffee cup.
