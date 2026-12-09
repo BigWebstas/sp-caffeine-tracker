@@ -1,3 +1,5 @@
 GEMINI.md
 .idea/
 CLAUDE.md
+pebble/build/
+pebble/.lock-waf*

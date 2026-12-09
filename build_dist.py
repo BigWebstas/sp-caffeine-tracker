@@ -187,28 +187,29 @@ def minify_js(js):
     return result
 
 
-# The standard plugin and the SleepSense variant (a separate plugin that also logs nights from the
-# SleepSense Android app over MQTT) come from the same index.html: the variant keeps the blocks
-# between "@sleepsense-begin" and "@sleepsense-end" lines, the standard build drops them.
+# The standard plugin and the MQTT variant (a separate plugin that connects to an MQTT broker: it logs
+# nights from the SleepSense Android app, publishes stats to Home Assistant and logs drinks sent from the
+# Pebble app) come from the same index.html: the variant keeps the blocks between "@mqtt-begin" and
+# "@mqtt-end" lines, the standard build drops them.
 VARIANTS = [
-    {"suffix": "", "sleepsense": False, "plugin_js": "plugin.js"},
+    {"suffix": "", "mqtt": False, "plugin_js": "plugin.js"},
     {
-        "suffix": "-sleepsense",
-        "sleepsense": True,
-        "plugin_js": "plugin.sleepsense.js",
-        "id": "caffeine-tracker-sleepsense",
-        "name": "Caffeine Tracker + SleepSense",
-        "description": " Also logs each rated night from the SleepSense Android app, received over MQTT.",
+        "suffix": "-mqtt",
+        "mqtt": True,
+        "plugin_js": "plugin.mqtt.js",
+        "id": "caffeine-tracker-mqtt",
+        "name": "Caffeine Tracker + MQTT",
+        "description": " Connects to an MQTT broker: logs rated nights from the SleepSense Android app, publishes stats to Home Assistant and logs drinks sent from the Pebble watch app.",
     },
 ]
 
 
-def select_variant(html, sleepsense):
+def select_variant(html, mqtt):
     out, skipping = [], False
     for line in html.split("\n"):
-        if "@sleepsense-begin" in line:
-            skipping = not sleepsense
-        elif "@sleepsense-end" in line:
+        if "@mqtt-begin" in line:
+            skipping = not mqtt
+        elif "@mqtt-end" in line:
             skipping = False
         elif not skipping:
             out.append(line)
@@ -221,7 +222,7 @@ def main():
 
 
 def build(variant):
-    html = select_variant(open("index.html").read(), variant["sleepsense"])
+    html = select_variant(open("index.html").read(), variant["mqtt"])
     assert html.count("<style>") == 1 and html.count("<script>") == 1
     head, rest = html.split("<style>")
     css, rest = rest.split("</style>", 1)
