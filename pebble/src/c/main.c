@@ -5,8 +5,14 @@
 #define MAX_DRINKS 16
 #define PERSIST_COUNT 1
 #define PERSIST_DRINKS 2
+#define PERSIST_THEME 3
 
-enum { MSG_LIST_BEGIN = 1, MSG_DRINK = 2, MSG_SUMMARY = 3, MSG_LOG = 4, MSG_RESULT = 5, MSG_REFRESH = 6 };
+enum { MSG_LIST_BEGIN = 1, MSG_DRINK = 2, MSG_SUMMARY = 3, MSG_LOG = 4, MSG_RESULT = 5, MSG_REFRESH = 6, MSG_THEME = 7 };
+
+// Theme: follow the watch's dark mode setting, or force light / dark from the phone settings page
+enum { THEME_AUTO = 0, THEME_LIGHT = 1, THEME_DARK = 2 };
+static int s_theme_mode = THEME_AUTO;
+static void theme_apply(void);
 
 typedef struct {
   char id[24];
@@ -112,6 +118,17 @@ static void inbox_received(DictionaryIterator *it, void *ctx) {
       update_summary();
       break;
     }
+    case MSG_THEME: {
+      Tuple *t = dict_find(it, MESSAGE_KEY_THEME);
+      int mode = t ? (int)t->value->int32 : THEME_AUTO;
+      if (mode < THEME_AUTO || mode > THEME_DARK) mode = THEME_AUTO;
+      if (mode != s_theme_mode) {
+        s_theme_mode = mode;
+        persist_write_int(PERSIST_THEME, mode);
+        theme_apply();
+      }
+      break;
+    }
     case MSG_RESULT: {
       Tuple *code = dict_find(it, MESSAGE_KEY_STATUS_CODE);
       Tuple *msg = dict_find(it, MESSAGE_KEY_STATUS_MSG);
@@ -132,27 +149,40 @@ static void outbox_failed(DictionaryIterator *it, AppMessageResult reason, void 
 
 static void sweep_row(int row);
 // ---------------------------------------------------------------------------------------------
-// UI: one custom-drawn list view, used for the drinks and for the "when" picker. Colour on the
-// colour watches, animated scrolling, a sweep-fill when a drink is logged, a toast that slides
-// up, and touch (tap, drag, hold) on Pebble Time 2.
+// UI: one custom-drawn list view, used for the drinks and for the "when" picker. Styled like the
+// system menus (light or dark, following the watch), with animated scrolling, a sweep-fill when a
+// drink is logged, a toast that slides up, and touch (tap, drag, hold) on Pebble Time 2.
 // ---------------------------------------------------------------------------------------------
-#define GAP 4
-#define ROW_H PBL_IF_ROUND_ELSE(40, (PBL_DISPLAY_HEIGHT > 200 ? 48 : 40))
+#define GAP 0
+#define ROW_H PBL_IF_ROUND_ELSE(44, (PBL_DISPLAY_HEIGHT > 200 ? 52 : 44))
 #define HEADER_H PBL_IF_ROUND_ELSE(50, (PBL_DISPLAY_HEIGHT > 200 ? 46 : 38))
-#define MARGIN PBL_IF_ROUND_ELSE(16, 5)
+#define MARGIN PBL_IF_ROUND_ELSE(16, 0)
+#define ALIGN PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft)
 
-#define C_BG PBL_IF_COLOR_ELSE(GColorBlack, GColorBlack)
-#define C_HEADER PBL_IF_COLOR_ELSE(GColorWindsorTan, GColorBlack)
-#define C_ROW PBL_IF_COLOR_ELSE(GColorOxfordBlue, GColorBlack)
-#define C_TEXT GColorWhite
+// Colours follow the system UI: white or black background with the opposite text, and the selected row
+// filled with the system highlight colour (Vivid Cerulean, PebbleOS's default) with legible text over it.
+typedef struct {
+  GColor bg, fg, muted, line, hl, hl_fg;
+} Theme;
+static Theme s_th;
+static bool s_dark;
 
+static void theme_colors(bool dark) {
+  s_dark = dark;
+  s_th.bg = dark ? GColorBlack : GColorWhite;
+  s_th.fg = dark ? GColorWhite : GColorBlack;
 #ifdef PBL_COLOR
-static const GColor ACCENTS[] = {
-    {.argb = GColorOrangeARGB8}, {.argb = GColorChromeYellowARGB8}, {.argb = GColorMalachiteARGB8},
-    {.argb = GColorVividCeruleanARGB8}, {.argb = GColorShockingPinkARGB8}, {.argb = GColorMayGreenARGB8},
-    {.argb = GColorLavenderIndigoARGB8}, {.argb = GColorMelonARGB8}};
-#define ACCENT_COUNT ((int)(sizeof(ACCENTS) / sizeof(ACCENTS[0])))
+  s_th.muted = dark ? GColorLightGray : GColorDarkGray;
+  s_th.line = dark ? GColorDarkGray : GColorLightGray;
+  s_th.hl = GColorVividCerulean;
+  s_th.hl_fg = gcolor_legible_over(s_th.hl);
+#else
+  s_th.muted = s_th.fg;
+  s_th.line = s_th.fg;
+  s_th.hl = s_th.fg;
+  s_th.hl_fg = s_th.bg;
 #endif
+}
 
 typedef struct Tween {
   int *value;
@@ -234,10 +264,6 @@ static void item_text(View *v, int i, char *title, size_t tn, char *right, size_
   }
 }
 
-#ifdef PBL_COLOR
-static GColor item_accent(View *v, int i) { return ACCENTS[(v->kind == VIEW_DRINKS ? i : s_when_drink) % ACCENT_COUNT]; }
-#endif
-
 static int viewport_h(Layer *l) { return layer_get_bounds(l).size.h - HEADER_H; }
 static int content_h(View *v) { return item_count(v) * (ROW_H + GAP) + GAP; }
 static int clamp_scroll(View *v, int s) {
@@ -260,83 +286,77 @@ static void scroll_to_sel(View *v, bool animate) {
 }
 
 static GColor level_color(void) {
-  if (s_level < 0) return PBL_IF_COLOR_ELSE(GColorLightGray, GColorWhite);
-  if (s_level < 50) return PBL_IF_COLOR_ELSE(GColorGreen, GColorWhite);
-  if (s_level < 150) return PBL_IF_COLOR_ELSE(GColorChromeYellow, GColorWhite);
-  return PBL_IF_COLOR_ELSE(GColorRed, GColorWhite);
+#ifdef PBL_COLOR
+  if (s_level < 0) return s_th.line;
+  if (s_level < 50) return s_dark ? GColorGreen : GColorIslamicGreen;
+  if (s_level < 150) return s_dark ? GColorChromeYellow : GColorOrange;
+  return s_dark ? GColorRed : GColorDarkCandyAppleRed;
+#else
+  return s_th.fg;
+#endif
 }
 
 static void draw_header(GContext *g, GRect b, View *v) {
-  graphics_context_set_fill_color(g, C_HEADER);
+  graphics_context_set_fill_color(g, s_th.bg);
   graphics_fill_rect(g, GRect(0, 0, b.size.w, HEADER_H), 0, GCornerNone);
-  graphics_context_set_text_color(g, C_TEXT);
-  GRect r = GRect(MARGIN + 2, PBL_IF_ROUND_ELSE(6, 1), b.size.w - 2 * MARGIN - 4, 22);
-  char buf[40];
+  GRect r = GRect(MARGIN + 6, PBL_IF_ROUND_ELSE(6, 1), b.size.w - 2 * MARGIN - 12, 22);
+  GRect r2 = GRect(r.origin.x, r.origin.y + 24, r.size.w, 16);
+  char buf[40], sub[40];
   if (v->kind == VIEW_DRINKS) {
     if (s_level < 0) snprintf(buf, sizeof(buf), "Caffeine");
     else snprintf(buf, sizeof(buf), "%d mg now", s_level);
-    graphics_draw_text(g, buf, fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD), r, GTextOverflowModeTrailingEllipsis,
-                       PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft), NULL);
-    snprintf(buf, sizeof(buf), s_level < 0 ? "Waiting for data" : "%d today, %d mg", s_today_count, s_today_mg);
-    GRect r2 = GRect(r.origin.x, r.origin.y + 24, r.size.w, 16);
-    if (HEADER_H > 40) graphics_draw_text(g, buf, fonts_get_system_font(FONT_KEY_GOTHIC_14), r2, GTextOverflowModeTrailingEllipsis,
-                                          PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft), NULL);
+    if (s_level < 0) snprintf(sub, sizeof(sub), "Waiting for data");
+    else snprintf(sub, sizeof(sub), "%d today, %d mg", s_today_count, s_today_mg);
   } else {
     snprintf(buf, sizeof(buf), "%s", s_drinks[s_when_drink].name);
-    graphics_draw_text(g, buf, fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD), r, GTextOverflowModeTrailingEllipsis,
-                       PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft), NULL);
-    if (HEADER_H > 40)
-      graphics_draw_text(g, "When?", fonts_get_system_font(FONT_KEY_GOTHIC_14), GRect(r.origin.x, r.origin.y + 24, r.size.w, 16),
-                         GTextOverflowModeTrailingEllipsis, PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft), NULL);
+    snprintf(sub, sizeof(sub), "When?");
   }
-  // level bar along the bottom edge of the header
+  graphics_context_set_text_color(g, s_th.fg);
+  graphics_draw_text(g, buf, fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD), r, GTextOverflowModeTrailingEllipsis, ALIGN, NULL);
+  if (HEADER_H > 40) {
+    graphics_context_set_text_color(g, s_th.muted);
+    graphics_draw_text(g, sub, fonts_get_system_font(FONT_KEY_GOTHIC_14), r2, GTextOverflowModeTrailingEllipsis, ALIGN, NULL);
+  }
+  // hairline under the header, with the caffeine level drawn over it as a bar on the drinks list
+  graphics_context_set_fill_color(g, s_th.line);
+  graphics_fill_rect(g, GRect(0, HEADER_H - 1, b.size.w, 1), 0, GCornerNone);
   if (v->kind == VIEW_DRINKS && s_level >= 0) {
     int w = (b.size.w * (s_level > 300 ? 300 : s_level)) / 300;
     graphics_context_set_fill_color(g, level_color());
-    graphics_fill_rect(g, GRect(0, HEADER_H - 4, w, 4), 0, GCornerNone);
+    graphics_fill_rect(g, GRect(0, HEADER_H - 3, w, 3), 0, GCornerNone);
   }
 }
 
 static void draw_row(GContext *g, GRect r, View *v, int i, bool selected) {
   char title[28], right[12];
   item_text(v, i, title, sizeof(title), right, sizeof(right));
-  bool sweeping = v->sweep_row == i && v->sweep > 0;
-#ifdef PBL_COLOR
-  GColor accent = item_accent(v, i);
-  graphics_context_set_fill_color(g, selected ? accent : C_ROW);
-  graphics_fill_rect(g, r, 6, GCornersAll);
-  if (!selected) {
-    graphics_context_set_fill_color(g, accent);
-    graphics_fill_rect(g, GRect(r.origin.x, r.origin.y + 6, 4, r.size.h - 12), 2, GCornersAll);
+  GColor text = selected ? s_th.hl_fg : s_th.fg;
+  GColor sub = selected ? s_th.hl_fg : s_th.muted;
+  if (selected) {
+    graphics_context_set_fill_color(g, s_th.hl);
+    graphics_fill_rect(g, r, 0, GCornerNone);
   }
-  GColor text = selected ? GColorBlack : C_TEXT;
-  if (sweeping) {
-    int w = r.size.w * v->sweep / 1000;
-    graphics_context_set_fill_color(g, GColorGreen);
-    graphics_fill_rect(g, GRect(r.origin.x, r.origin.y, w, r.size.h), w >= r.size.w ? 6 : 0, w >= r.size.w ? GCornersAll : GCornerNone);
-    text = GColorBlack;
+  if (v->sweep_row == i && v->sweep > 0) {
+    // a logged drink fills its row left to right
+    GColor fill = PBL_IF_COLOR_ELSE(s_dark ? GColorIslamicGreen : GColorMalachite, s_th.fg);
+    graphics_context_set_fill_color(g, fill);
+    graphics_fill_rect(g, GRect(r.origin.x, r.origin.y, r.size.w * v->sweep / 1000, r.size.h), 0, GCornerNone);
+    text = sub = PBL_IF_COLOR_ELSE(gcolor_legible_over(fill), s_th.bg);
   }
-#else
-  graphics_context_set_fill_color(g, selected ? GColorWhite : GColorBlack);
-  graphics_fill_rect(g, r, 4, GCornersAll);
-  graphics_context_set_stroke_color(g, GColorWhite);
-  graphics_draw_round_rect(g, r, 4);
-  GColor text = selected ? GColorBlack : GColorWhite;
-  if (sweeping) {
-    int w = r.size.w * v->sweep / 1000;
-    graphics_context_set_fill_color(g, GColorWhite);
-    graphics_fill_rect(g, GRect(r.origin.x, r.origin.y, w, r.size.h), 4, GCornersAll);
-    text = GColorBlack;
+  GRect tr = GRect(r.origin.x + PBL_IF_ROUND_ELSE(8, 6), 0, r.size.w - PBL_IF_ROUND_ELSE(16, 12), 28);
+  if (right[0]) {
+    // title over a subtitle, like a system menu cell
+    tr.origin.y = r.origin.y + (r.size.h - 44) / 2 - 3;
+    graphics_context_set_text_color(g, text);
+    graphics_draw_text(g, title, fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD), tr, GTextOverflowModeTrailingEllipsis, ALIGN, NULL);
+    graphics_context_set_text_color(g, sub);
+    graphics_draw_text(g, right, fonts_get_system_font(FONT_KEY_GOTHIC_18), GRect(tr.origin.x, tr.origin.y + 24, tr.size.w, 22),
+                       GTextOverflowModeTrailingEllipsis, ALIGN, NULL);
+  } else {
+    tr.origin.y = r.origin.y + (r.size.h - 28) / 2 - 2;
+    graphics_context_set_text_color(g, text);
+    graphics_draw_text(g, title, fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD), tr, GTextOverflowModeTrailingEllipsis, ALIGN, NULL);
   }
-#endif
-  graphics_context_set_text_color(g, text);
-  GFont f = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
-  int ty = r.origin.y + (r.size.h - 22) / 2 - 2;
-  graphics_draw_text(g, title, f, GRect(r.origin.x + 10, ty, r.size.w - 20 - (right[0] ? 52 : 0), 22), GTextOverflowModeTrailingEllipsis,
-                     GTextAlignmentLeft, NULL);
-  if (right[0])
-    graphics_draw_text(g, right, fonts_get_system_font(FONT_KEY_GOTHIC_18), GRect(r.origin.x + r.size.w - 62, ty, 54, 22),
-                       GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
 }
 
 static void draw_toast(GContext *g, GRect b) {
@@ -344,9 +364,9 @@ static void draw_toast(GContext *g, GRect b) {
   int h = 40;
   int y = b.size.h - (h + 6) * s_toast / 1000;
   GRect r = GRect(MARGIN + PBL_IF_ROUND_ELSE(14, 0), y, b.size.w - 2 * MARGIN - PBL_IF_ROUND_ELSE(28, 0), h);
-  graphics_context_set_fill_color(g, PBL_IF_COLOR_ELSE(s_flash_ok ? GColorDarkGreen : GColorDarkCandyAppleRed, GColorWhite));
+  graphics_context_set_fill_color(g, PBL_IF_COLOR_ELSE(s_flash_ok ? GColorDarkGreen : GColorDarkCandyAppleRed, s_th.fg));
   graphics_fill_rect(g, r, 8, GCornersAll);
-  graphics_context_set_text_color(g, PBL_IF_COLOR_ELSE(GColorWhite, GColorBlack));
+  graphics_context_set_text_color(g, PBL_IF_COLOR_ELSE(GColorWhite, s_th.bg));
   graphics_draw_text(g, s_flash, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD), GRect(r.origin.x + 6, r.origin.y + 2, r.size.w - 12, 36),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 }
@@ -354,11 +374,11 @@ static void draw_toast(GContext *g, GRect b) {
 static void view_update(Layer *l, GContext *g) {
   View *v = *(View **)layer_get_data(l);
   GRect b = layer_get_bounds(l);
-  graphics_context_set_fill_color(g, C_BG);
+  graphics_context_set_fill_color(g, s_th.bg);
   graphics_fill_rect(g, b, 0, GCornerNone);
   int n = item_count(v);
   if (n == 0) {
-    graphics_context_set_text_color(g, C_TEXT);
+    graphics_context_set_text_color(g, s_th.muted);
     graphics_draw_text(g, "Waiting for the drink list from the MQTT plugin...", fonts_get_system_font(FONT_KEY_GOTHIC_18),
                        GRect(MARGIN + 6, HEADER_H + 14, b.size.w - 2 * MARGIN - 12, 90), GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
   }
@@ -376,7 +396,23 @@ static void view_redraw_all(void) {
     if (s_drinks_view.sel >= s_count) s_drinks_view.sel = s_count > 0 ? s_count - 1 : 0;
     layer_mark_dirty(s_drinks_view.layer);
   }
+  if (s_when_view.layer) layer_mark_dirty(s_when_view.layer);
 }
+
+static void theme_apply(void) {
+  bool dark = s_theme_mode == THEME_DARK;
+#if PBL_API_EXISTS(dark_mode_service_peek)
+  if (s_theme_mode == THEME_AUTO) dark = dark_mode_service_peek();
+#endif
+  theme_colors(dark);
+  if (s_drinks_view.win) window_set_background_color(s_drinks_view.win, s_th.bg);
+  if (s_when_view.win) window_set_background_color(s_when_view.win, s_th.bg);
+  view_redraw_all();
+}
+
+#if PBL_API_EXISTS(dark_mode_service_subscribe)
+static void dark_mode_changed(bool is_dark) { theme_apply(); }
+#endif
 
 // ---- toast ----
 static void toast_hide(void *data) {
@@ -606,7 +642,7 @@ static void view_unload(Window *w) {
 
 static Window *view_window(View *v) {
   Window *w = window_create();
-  window_set_background_color(w, C_BG);
+  window_set_background_color(w, s_th.bg);
   window_set_user_data(w, v);
   window_set_window_handlers(w, (WindowHandlers){.load = view_load, .unload = view_unload, .appear = view_appear, .disappear = view_disappear});
   v->win = w;
@@ -622,6 +658,11 @@ static void when_push(int drink) {
 }
 
 static void init(void) {
+  if (persist_exists(PERSIST_THEME)) s_theme_mode = persist_read_int(PERSIST_THEME);
+  theme_apply();
+#if PBL_API_EXISTS(dark_mode_service_subscribe)
+  dark_mode_service_subscribe(dark_mode_changed);
+#endif
   load_drinks();
   update_summary();
   app_message_register_inbox_received(inbox_received);
@@ -634,6 +675,9 @@ static void init(void) {
 }
 
 static void deinit(void) {
+#if PBL_API_EXISTS(dark_mode_service_unsubscribe)
+  dark_mode_service_unsubscribe();
+#endif
   if (s_flash_timer) app_timer_cancel(s_flash_timer);
   window_destroy(s_drinks_view.win);
   if (s_when_view.win) window_destroy(s_when_view.win);

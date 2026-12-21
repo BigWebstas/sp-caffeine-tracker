@@ -3,7 +3,8 @@
 // message, and each log is published to caffeine_tracker/log, which the plugin is subscribed to.
 // If this phone's PebbleKit JS has no WebSocket, it falls back to Home Assistant's REST API (the drink
 // list from the 'Drink list' sensor, and logs through the mqtt.publish service).
-var MSG = { LIST_BEGIN: 1, DRINK: 2, SUMMARY: 3, LOG: 4, RESULT: 5, REFRESH: 6 };
+var MSG = { LIST_BEGIN: 1, DRINK: 2, SUMMARY: 3, LOG: 4, RESULT: 5, REFRESH: 6, THEME: 7 };
+var THEMES = { auto: 0, light: 1, dark: 2 };
 var LOG_TOPIC = 'caffeine_tracker/log';
 var DRINKS_ENTITY = 'sensor.caffeine_tracker_drinks';
 
@@ -63,6 +64,10 @@ function pump() {
   Pebble.sendAppMessage(msg, pump, function () {
     setTimeout(pump, 300); // dropped; carry on with the rest
   });
+}
+
+function sendTheme() {
+  send({ MSG_TYPE: MSG.THEME, THEME: THEMES[cfg().theme] || 0 });
 }
 
 function result(ok, text) {
@@ -332,6 +337,7 @@ function logDrink(drinkId, agoMin) {
 
 var POLL_MS = 60000;
 Pebble.addEventListener('ready', function () {
+  sendTheme();
   flush(function () {
     refresh();
   });
@@ -354,14 +360,21 @@ function page(c) {
   return (
     '<!DOCTYPE html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Caffeine</title>' +
     '<style>body{font:16px sans-serif;padding:16px;max-width:520px;margin:auto}label{display:block;margin:12px 0 4px}' +
-    'input{width:100%;box-sizing:border-box;padding:8px;font-size:16px}button{margin-top:16px;padding:10px 16px;font-size:16px}</style>' +
+    'input,select{width:100%;box-sizing:border-box;padding:8px;font-size:16px}button{margin-top:16px;padding:10px 16px;font-size:16px}</style>' +
     '<h2>Caffeine</h2><p>Needs the MQTT variant of the Caffeine Tracker plugin running. Use the broker address directly (the same one as in the plugin), or Home Assistant below if this phone cannot open WebSockets from the Pebble app.</p>' +
     '<label>MQTT broker (WebSocket)</label><input id="b" value="' + esc(c.broker) + '" placeholder="ws://user:password@host:9001">' +
     '<h3>Or Home Assistant</h3>' +
     '<label>Home Assistant URL</label><input id="u" value="' + esc(c.url) + '" placeholder="http://homeassistant.local:8123">' +
     '<label>Long-lived access token</label><input id="t" value="' + esc(c.token) + '" placeholder="Profile > Security > Long-lived tokens">' +
+    '<h3>Look</h3><label>Theme</label><select id="th">' +
+    [['auto', 'Follow the watch (dark mode setting)'], ['light', 'Light'], ['dark', 'Dark']]
+      .map(function (o) {
+        return '<option value="' + o[0] + '"' + ((c.theme || 'auto') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+      })
+      .join('') +
+    '</select>' +
     '<button id="s">Save</button>' +
-    '<script>document.getElementById("s").onclick=function(){var o={broker:document.getElementById("b").value.trim(),url:document.getElementById("u").value.trim(),token:document.getElementById("t").value.trim()};' +
+    '<script>document.getElementById("s").onclick=function(){var o={broker:document.getElementById("b").value.trim(),url:document.getElementById("u").value.trim(),token:document.getElementById("t").value.trim(),theme:document.getElementById("th").value};' +
     'document.location="pebblejs://close#"+encodeURIComponent(JSON.stringify(o));};<\/script>'
   );
 }
@@ -374,7 +387,8 @@ Pebble.addEventListener('webviewclosed', function (e) {
   if (!e || !e.response) return;
   try {
     var c = JSON.parse(decodeURIComponent(e.response));
-    localStorage.setItem('cfg', JSON.stringify({ broker: c.broker || '', url: c.url || '', token: c.token || '' }));
+    localStorage.setItem('cfg', JSON.stringify({ broker: c.broker || '', url: c.url || '', token: c.token || '', theme: THEMES[c.theme] !== undefined ? c.theme : 'auto' }));
+    sendTheme();
     refresh();
   } catch (err) {}
 });

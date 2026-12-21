@@ -151,7 +151,11 @@ above running (with the Home Assistant MQTT integration on the same broker).
 - The header shows your current level (with a colour-coded bar) and today's total. The watch asks the broker for
   the list again every minute while the app is open.
 - On Pebble Time 2 the touchscreen works too: tap a drink to log it, drag to scroll, hold a drink to pick when,
-  swipe right to go back (or to exit from the drinks list), and tap the header to refresh. Colour watches get a coffee-brown theme.
+  swipe right to go back (or to exit from the drinks list), and tap the header to refresh.
+- The app is styled like the system menus: flat rows on a white or black background, with the selected row in the
+  system highlight colour. The Theme option in the watchapp's settings picks Light, Dark or Follow the watch. Following
+  the watch uses PebbleOS's dark mode setting (the `dark_mode_service` API); until the published SDK includes that API,
+  Follow the watch builds show the light theme, so pick Dark there if your watch is in dark mode.
 - PebbleKit JS can't speak MQTT, so the phone talks to Home Assistant's REST API: it reads the drink list from
   the "Drink list" sensor and logs through the `mqtt.publish` service to `caffeine_tracker/log`. In the
   watchapp's settings enter your Home Assistant URL and a long-lived access token (Home Assistant profile >
